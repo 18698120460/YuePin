@@ -2,6 +2,7 @@ package app.songyuan.hertz;
 interface IDisplayBridge {
     void destroy() = 16777114;
     String[] snapshot() = 1;
+    int[] panelRates() = 22;
     String sceneState() = 8;
     String[] appPolicies() = 11;
     String switchingState() = 12;

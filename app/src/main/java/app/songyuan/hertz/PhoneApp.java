@@ -41,6 +41,9 @@ public final class PhoneApp extends Application {
     private boolean binding;
     boolean busy;
     int panel,requested,mode;
+    int[] rates;
+    String alert;
+    int checkTarget;
     String[] state;
     String hint="正在检查 Shizuku";
     Runnable observer;
@@ -71,7 +74,7 @@ public final class PhoneApp extends Application {
         @Override public void onServiceDisconnected(ComponentName name){disconnect();}
     };
     private void disconnect(){
-        bridge=null;binding=false;state=null;panel=0;
+        bridge=null;binding=false;state=null;panel=0;rates=null;checkTarget=0;
         hint=running()?"连接中断，点按重试":"请先启动 Shizuku";
         notifyView();
     }
@@ -93,7 +96,7 @@ public final class PhoneApp extends Application {
     void connect(){
         if(busy||binding)return;
         if(!authorized()){
-            bridge=null; panel=0; state=null;
+            bridge=null; panel=0; state=null;rates=null;checkTarget=0;
             hint=running()?"授权后才能读取和调整刷新率":"请先启动 Shizuku";
             notifyView();return;
         }
@@ -132,8 +135,10 @@ public final class PhoneApp extends Application {
         worker.execute(()->{
             String feedback="";
             String[] fresh=null; int actual=0;String table=null,switching=null,exactTable=null;
-            boolean nativeOk=false;
+            boolean nativeOk=false,success=false;
+            int[] modes=null;
             try{
+                if(target==0)modes=service.panelRates();
                 String existing=registered();
                 String exactOld=exactRegistered();
                 String pluginBase=file.getString(PLUGIN_BASE,null);
@@ -151,6 +156,7 @@ public final class PhoneApp extends Application {
                                 .remove(FALLBACK_BASE).remove(PLUGIN_BASE).remove(PLUGIN_ACTIVE).remove(PLUGIN_PENDING).remove(SCENES).remove(PENDING)
                                 .remove(EXACT).remove(EXACT_PENDING).remove(TRANSITION_HZ).commit())throw new IllegalStateException();
                         feedback="已恢复原设置";
+                        success=true;
                     }else feedback=result;
                 }else if(target>0){
                     boolean managed=saved();
@@ -175,7 +181,7 @@ public final class PhoneApp extends Application {
                     if(reason==null&&unlock)reason=rules.problem(target,fixed);
                     if(reason==null&&(unlock||!existing.isEmpty())){
                         String current=service.sceneState();
-                        if(current==null)reason="应用表不可用，请检查 Shizuku 与系统版本";
+                        if(current==null)reason="系统应用表不可用，请检查 Shizuku。可关闭「解除应用限帧」后重试";
                         else if(unlock){
                             desired=SceneTable.desired(current,rules.limits(),target);
                             reason=SceneTable.conflict(existing,desired,current);
@@ -217,6 +223,7 @@ public final class PhoneApp extends Application {
                             if(!fixed)finish.remove(SWITCH_BASE);
                             if(next!=RatePolicy.NATIVE)finish.remove(FALLBACK_BASE);
                             if(!finish.commit())throw new IllegalStateException();
+                            success=true;
                             feedback=(fixed?"已固定 "+target+" Hz":(ownsSwitch?"已恢复原切档方式，":"")+"已设置 "+target+" Hz 上限")+(unlock?"，已登记 "+SceneTable.entries(desired).size()+" 个应用":
                                     !existing.isEmpty()?"，已撤销应用设置":"")+
                                     (transitions?"，过渡动画高刷已开启":previous!=0?"，已还原插件上限":"");
@@ -240,11 +247,23 @@ public final class PhoneApp extends Application {
                 switching=service.switchingState();
                 if(file.contains(FALLBACK_BASE))nativeOk=service.nativeActive();
                 actual=service.readPanel();
+                if(target!=0)modes=service.panelRates();
+                if(success&&target>0){
+                    String warning=ApplyCheck.problem(fresh,target,RatePolicy.effective(target,choice),nativeOk,
+                            transitions,fixed,switching,actual,registered(),table,exactRegistered(),exactTable);
+                    if(warning!=null){
+                        success=false;
+                        feedback=warning+"原始备份仍保留，请重新读取或恢复原设置。";
+                    }
+                }
             }catch(Exception e){
+                success=false;
                 feedback=saved()?"连接异常，原始备份已保留，请重新连接后恢复":"读取失败，请重新连接 Shizuku";
             }
             String observed=table,observedSwitch=switching,observedExact=exactTable;String text=feedback; String[] data=fresh; int hz=actual;
             boolean nativeVerified=nativeOk;
+            int[] detected=modes;
+            boolean ok=success;
             ui.post(()->{
                 busy=false;
                 requested=file.getInt("requested",0);
@@ -252,9 +271,16 @@ public final class PhoneApp extends Application {
                 if(service==bridge){
                     state=data;panel=hz;live=observed;switchState=observedSwitch;nativeActive=nativeVerified;
                     exactLive=observedExact;
+                    rates=detected;
                     hint=data==null?"读取失败，点按重试":"已连接";
                 }
-                if(!text.isEmpty())message(text);
+                if(target==0&&service==bridge&&data==null){
+                    alert="未能读取系统刷新率设置。请确认 Shizuku 已授权，或检查此系统是否提供兼容的设置项。";
+                }else if(target!=0){
+                    checkTarget=ok&&!fixed&&target>60&&service==bridge?target:0;
+                    if(!ok)alert=text;
+                }
+                if(!text.isEmpty()&&alert==null)message(text+(target>60&&checkTarget>0?"。可在主页滑动复测":""));
                 notifyView();
             });
         });

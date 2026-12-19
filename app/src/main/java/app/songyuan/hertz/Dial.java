@@ -7,6 +7,10 @@ import android.view.View;
 final class Dial extends View {
     private final Paint pen=new Paint(Paint.ANTI_ALIAS_FLAG);
     int hz=-1;
+    private int max=185;
+    void setMax(int rate){
+        if(max!=rate){max=rate;invalidate();}
+    }
     Dial(Context context){super(context);}
     void setRate(int current){
         if(hz==current)return;
@@ -21,7 +25,7 @@ final class Dial extends View {
         c.translate(0,48);
         pen.setStyle(Paint.Style.STROKE);
         pen.setStrokeCap(Paint.Cap.ROUND);
-        float position=hz<=0?-1:Math.max(0,Math.min(1,(hz-60)/125f));
+        float position=hz<=0?-1:Math.max(0,Math.min(1,(hz-60f)/Math.max(1,max-60)));
         for(int i=0;i<=60;i++){
             float frac=i/60f;
             double angle=Math.PI+Math.PI*frac;
@@ -43,6 +47,7 @@ final class Dial extends View {
         c.drawText(hz>0?""+hz:"—",0,-9,pen);
         pen.setTextSize(15);pen.setColor(0xff91eccf);c.drawText("Hz",0,14,pen);
         pen.setTextSize(12);pen.setColor(0xffa2bab7);
-        c.drawText("60",-115,20,pen);c.drawText("185",115,20,pen);
+        if(max>60)c.drawText("60",-115,20,pen);
+        c.drawText(""+max,115,20,pen);
     }
 }

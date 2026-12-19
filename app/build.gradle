@@ -11,8 +11,8 @@ android {
         applicationId 'app.songyuan.hertz'
         minSdk 30
         targetSdk 36
-        versionCode 11
-        versionName '1.9.0'
+        versionCode 12
+        versionName '1.10.0'
     }
     buildFeatures { aidl true; buildConfig true }
     compileOptions {

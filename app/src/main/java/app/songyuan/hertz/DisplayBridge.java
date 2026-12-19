@@ -3,10 +3,10 @@ package app.songyuan.hertz;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.Parcel;
+import android.view.Display;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.*;
-import java.util.regex.Pattern;
 
 public final class DisplayBridge extends IDisplayBridge.Stub implements RatePolicy.Port, SceneTable.Port, ExactTable.Port {
     private final ExactTable exact=new ExactTable(this);
@@ -61,14 +61,34 @@ public final class DisplayBridge extends IDisplayBridge.Stub implements RatePoli
         if("null".equals(s)) run("/system/bin/settings","delete",RatePolicy.NS[index],RatePolicy.KEYS[index]);
         else run("/system/bin/settings","put",RatePolicy.NS[index],RatePolicy.KEYS[index],s);
     }
-    @Override public boolean supported(int hz) throws Exception {
-        if(!"songyuan".equals(Build.DEVICE)||
-           !"OS4.0.100.1.XGNCNXM".equals(run("/system/bin/getprop","ro.mi.os.version.incremental")))return false;
-        return Pattern.compile("Refresh Rate:\\s*"+hz+"(?:\\.0+)? Hz").matcher(
-            run("/system/bin/cmd","display","get-supported-modes","0")).find();
+    @Override public synchronized int[] panelRates(){
+        try{
+            int[] rates=Compatibility.parseModes(run("/system/bin/cmd","display","get-supported-modes","0"));
+            if(rates!=null)return rates;
+        }catch(Exception ignored){}
+        // Older Android releases lack the shell command. Query the default display as shell.
+        try{
+            Class<?> api=Class.forName("android.hardware.display.DisplayManagerGlobal");
+            Object manager=api.getMethod("getInstance").invoke(null);
+            Display screen=(Display)api.getMethod("getRealDisplay",int.class).invoke(manager,Display.DEFAULT_DISPLAY);
+            Display.Mode[] modes=screen.getSupportedModes();
+            float[] rates=new float[modes.length];
+            for(int i=0;i<modes.length;i++)rates[i]=modes[i].getRefreshRate();
+            return Compatibility.modes(rates);
+        }catch(Exception unavailable){return null;}
+    }
+    @Override public boolean supported(int hz){
+        return Compatibility.has(panelRates(),hz);
     }
     @Override public int mirim() throws Exception {
-        String s=run("/system/bin/dumpsys","scenariorecognition");
+        String s;
+        try{s=run("/system/bin/dumpsys","scenariorecognition");}
+        catch(IOException error){
+            if(run("/system/bin/service","check","scenariorecognition").contains("not found"))
+                return RatePolicy.NO_MIRIM;
+            throw error;
+        }
+        if(s.contains("Can't find service: scenariorecognition"))return RatePolicy.NO_MIRIM;
         return RatePolicy.flags(s);
     }
     @Override public boolean nativePolicy(int user)throws Exception {
@@ -97,13 +117,8 @@ public final class DisplayBridge extends IDisplayBridge.Stub implements RatePoli
     @Override public synchronized String[] snapshot(){
         try{return read();} catch(Exception e){return null;}
     }
-    private static void checkFirmware() throws IOException {
-        if(!"songyuan".equals(Build.DEVICE)||!"OS4.0.100.1.XGNCNXM".equals(Build.VERSION.INCREMENTAL))
-            throw new IOException("Unsupported firmware");
-    }
     private IBinder display;
     private IBinder displayService() throws Exception {
-        checkFirmware();
         if(display==null||!display.pingBinder()){
             display=(IBinder)Class.forName("android.os.ServiceManager")
                 .getMethod("getService",String.class).invoke(null,"display");
@@ -139,7 +154,6 @@ public final class DisplayBridge extends IDisplayBridge.Stub implements RatePoli
     }
     @Override public synchronized String[] appPolicies(){
         try{
-            checkFirmware();
             String rate=userRate();
             String dump=run("/system/bin/dumpsys","activity","service",
                 "com.miui.powerkeeper/.statemachine.PowerStateMachineService");
@@ -163,10 +177,18 @@ public final class DisplayBridge extends IDisplayBridge.Stub implements RatePoli
                                       String pluginBase,int previousPlugin,String previous,String desired,
                                       boolean fixed,String switchBase,boolean ownsSwitch,String fallbackBase,boolean ownsFallback,
                                       String exactOld,String exactNext,boolean transitions){
+        if(!Compatibility.xiaomi(Build.MANUFACTURER,Build.BRAND))
+            return "STOP:仅支持小米、REDMI 和 POCO 设备";
+        // Check before either per-app table can be changed, even when the UI has cached modes.
+        try{
+            String problem=Compatibility.problem(panelRates(),hz,mode,desired);
+            if(problem!=null)return "STOP:"+problem;
+            if(!RatePolicy.canUseFlags(mirim(),RatePolicy.effective(hz,mode)))
+                return "STOP:系统缺少场景服务，请尝试旧版直写";
+        }catch(Exception e){return "STOP:无法核对屏幕或场景状态，未修改设置";}
         if(!exactNext.isEmpty()){
             if(fixed||!ExactTable.canSwitch(ownsSwitch?switchBase:switchingState()))
                 return "STOP:精确请求需要系统自动切档，请检查固定刷新率和系统切档方式";
-            try{checkFirmware();}catch(Exception e){return "STOP:当前固件不支持精确请求";}
         }
         return exact.change(exactOld,exactNext,desired,()->scenes.change(previous,desired,hz,
                 ()->policy.apply(hz,baseline,managed,mode,ownsVideo,transitions,pluginBase,previousPlugin,

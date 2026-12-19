@@ -27,6 +27,10 @@ public final class MainActivity extends Activity {
     int selected=185,sequence;
     long until;
     int lowest,highest;
+    ApplyCheck swipeCheck;
+    long checkUntil,nextSample;
+    float touchX,touchY;
+    boolean sampling;
     String last="";
     int d(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
     LinearLayout group(int direction){
@@ -181,9 +185,51 @@ public final class MainActivity extends Activity {
     @Override protected void onResume(){
         super.onResume();foreground=true;app.observer=this::render;app.connect();render();
     }
-    @Override protected void onPause(){foreground=false;sequence++;until=0;app.observer=null;super.onPause();}
+    @Override protected void onPause(){foreground=false;sequence++;until=0;swipeCheck=null;app.observer=null;super.onPause();}
+    boolean offered(int hz){return app.rates==null||Compatibility.has(app.rates,hz);}
+    void warning(String heading,String message){
+        Panel p=new Panel(this,heading,Build.MODEL+"  ·  "+Build.VERSION.INCREMENTAL,false);
+        p.description(message);
+        p.actions("重新读取",app::connect,"知道了",()->true);
+        p.show();
+    }
+    @Override public boolean dispatchTouchEvent(MotionEvent event){
+        if(foreground&&swipeCheck!=null){
+            long now=SystemClock.elapsedRealtime();
+            if(now>=checkUntil||app.busy||!app.ready())swipeCheck=null;
+            else if(event.getActionMasked()==MotionEvent.ACTION_DOWN){
+                touchX=event.getX();touchY=event.getY();
+            }else if(event.getActionMasked()==MotionEvent.ACTION_MOVE&&!sampling&&now>=nextSample&&
+                     Math.hypot(event.getX()-touchX,event.getY()-touchY)>=d(24)){
+                touchX=event.getX();touchY=event.getY();
+                nextSample=now+250;
+                sampling=true;
+                ApplyCheck checking=swipeCheck;
+                app.sample(hz->{
+                    sampling=false;
+                    if(checking!=swipeCheck||!foreground||app.busy||SystemClock.elapsedRealtime()>=checkUntil)return;
+                    dial.setRate(hz);
+                    String msg=checking.swipe(hz);
+                    if(checking.complete())swipeCheck=null;
+                    if(msg!=null)warning("滑动未测到目标档位",msg);
+                });
+            }
+        }
+        return super.dispatchTouchEvent(event);
+    }
     void render(){
         boolean ready=app.ready(),loaded=ready&&app.state!=null,writing=app.busy,watch=until>0;
+        if(writing||!ready)swipeCheck=null;
+        if(!writing&&app.rates!=null&&app.rates.length>0&&!offered(selected))
+            selected=app.rates[app.rates.length-1];
+        if(foreground&&!writing&&app.alert!=null){
+            String message=app.alert;app.alert=null;
+            warning("请检查操作结果",message);
+        }
+        if(foreground&&loaded&&!writing&&app.checkTarget>0){
+            swipeCheck=new ApplyCheck(app.checkTarget);app.checkTarget=0;
+            checkUntil=SystemClock.elapsedRealtime()+15000;
+        }
         boolean has=app.saved();
         boolean restored=wasSaved&&!has&&!writing;
         if(!writing)wasSaved=has;
@@ -197,6 +243,7 @@ public final class MainActivity extends Activity {
         link.setText(ready?"●  Shizuku 已连接":app.running()?"Shizuku 授权":"启动 Shizuku");
         style(link,ready?green:ink,ready?pale:card,22);
         enabled(link,!writing);
+        dial.setMax(app.rates!=null&&app.rates.length>0?app.rates[app.rates.length-1]:185);
         dial.setRate(loaded?app.panel:0);
         String state=app.hint;
         if(loaded&&!writing){
@@ -206,15 +253,15 @@ public final class MainActivity extends Activity {
             int applied=RatePolicy.effective(app.requested,app.mode);
             state=has?(app.requested==cap?(cap>120?RatePolicy.MODES[applied]:"常规策略"):"设置已变化"):"系统管理";
             state+=(active?"  ·  "+SceneTable.entries(app.registered()).size()+" 个应用":"")+"  ·  "+max;
-            if(app.panel==0)state="面板读数暂不可用";
-            else if(app.interrupted())state="上次操作中断，请先恢复原设置";
+            if(app.interrupted())state="上次操作中断，请先恢复原设置";
+            else if(app.panel==0)state="面板读数暂不可用";
             else if(app.legacy())state="旧版插件策略  ·  确认应用后迁移";
             else if(app.transitionChanged())state="过渡动画高刷已被系统调整  ·  请检查插件上限";
             else if(has&&applied==RatePolicy.NATIVE&&(!app.nativeActive||!"null".equals(app.state[1])))
                 state="原生动态未确认  ·  请重新应用";
             else if(app.fixed()&&!locked)state="切档状态有变化  ·  请重新读取";
             else if(locked&&app.panel!=app.requested)state="面板当前未达到固定目标 "+app.requested+" Hz";
-            else if(app.live==null)state="应用表读取失败  ·  "+max;
+            else if(active&&app.live==null)state="应用表读取失败  ·  "+max;
             else if(changed)state="应用记录有变化  ·  请重新应用";
             else if(!app.exactRegistered().isEmpty()&&!ExactTable.canSwitch(app.switchState))
                 state="精确请求需要系统自动切档";
@@ -225,9 +272,10 @@ public final class MainActivity extends Activity {
         caption.setText(state);
         saved.setText(has?"已备份原设置":"");
         for(int i=0;i<choices.length;i++){
-            boolean chosen=RatePolicy.RATES[i]==selected;
+            boolean supported=offered(RatePolicy.RATES[i]);
+            boolean chosen=supported&&RatePolicy.RATES[i]==selected;
             style(choices[i],chosen?(dark?0xff082d23:Color.WHITE):ink,chosen?green:soft,14);
-            choices[i].setSelected(chosen);enabled(choices[i],!writing&&!watch);
+            choices[i].setSelected(chosen);enabled(choices[i],supported&&!writing&&!watch);
         }
         for(int j=0;j<methods.length;j++){
             boolean chosen=selected>120&&j==method;
@@ -235,7 +283,9 @@ public final class MainActivity extends Activity {
             methods[j].setSelected(chosen);
             enabled(methods[j],selected>120&&!writing&&!watch);
         }
-        notice.setText(selected<=120?"常规策略，应用时还原场景标记。":
+        notice.setText(loaded&&app.rates==null?"未读到内屏档位，应用时将重新检查。":
+                !offered(selected)?"未找到匹配的内屏档位，请重新读取。":
+                selected<=120?"常规策略，应用时还原场景标记。":
                 method==RatePolicy.NATIVE?"无需模拟外屏或视频，桌面滑动和切换应用可高刷。":
                 method==RatePolicy.DIRECT?"不模拟场景，桌面滑动可能受限于 120 Hz。":
                 method==RatePolicy.VIDEO?"桌面滑动可高刷，开启动画可能为 120 Hz。":
@@ -280,8 +330,12 @@ public final class MainActivity extends Activity {
     }
     void confirm(boolean back){
         if(app.busy||!app.ready())return;
+        swipeCheck=null;
+        if(!back&&!offered(selected)){
+            warning("没有可用档位","内屏未报告跃频支持的档位，未修改系统设置。");return;
+        }
         if(getSystemService(DisplayManager.class).getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION).length>0){
-            app.message("请先断开真实外屏或结束投屏");return;
+            warning("暂时无法操作","请先断开真实外屏或结束投屏");return;
         }
         int hz=selected;
         int choice=method;
@@ -289,12 +343,12 @@ public final class MainActivity extends Activity {
         boolean lock=fixed.isChecked();
         boolean animate=transitions.isChecked();
         String picked=selection;
-        if(!back&&enableApps&&picked.isEmpty()){app.message("请先在「管理应用」中选择应用");return;}
+        if(!back&&enableApps&&picked.isEmpty()){warning("未选择应用","请先在「管理应用」中选择应用");return;}
         AppRules rules=new AppRules(picked);
         int exact=enableApps?rules.exact.size():0;
         if(!back&&enableApps){
-            String warning=rules.problem(hz,lock);
-            if(warning!=null){app.message(warning);return;}
+            String problem=rules.problem(hz,lock);
+            if(problem!=null){warning("请调整应用设置",problem);return;}
         }
         Panel p=new Panel(this,back?"恢复原设置？":lock?"固定为 "+hz+" Hz？":"应用 "+hz+" Hz 上限？",
             back?"恢复首次应用前的设置":"确认后才会写入系统",false);
@@ -334,6 +388,8 @@ public final class MainActivity extends Activity {
     void details(){
         Panel p=new Panel(this,"设备与使用说明",Build.DEVICE+"   ·   Android "+Build.VERSION.RELEASE+"   ·   跃频 "+BuildConfig.VERSION_NAME,false);
         LinearLayout info=p.card();
+        p.field(info,"系统版本",Build.VERSION.INCREMENTAL,ink);
+        p.field(info,"可用档位",Compatibility.label(app.rates),green);
         if(app.state!=null){
             String[] s=app.state;
             p.field(info,"当前用户值",rate(NativeDynamic.user(s)),green);
@@ -363,13 +419,15 @@ public final class MainActivity extends Activity {
         p.description("点「完成」后回主页确认应用。关闭「解除应用限帧」再应用可撤销两种登记并保留选择。精确请求可能跨重启保留，重启后请重新应用或恢复。");
         p.description("视频状态下桌面滑动可高刷，开启动画仍可能降至 120 Hz。模拟外屏可能影响投屏。");
         row(p.body,text("使用与恢复",16,ink,true),-2,15);
-        p.description("仅适配 songyuan 的 OS4.0.100.1.XGNCNXM。请先在系统中选「自定义 · 最高 185 Hz」，启动并授权 Shizuku。首次应用前自动备份，换档不会覆盖。重启后请先启动 Shizuku 再恢复。");
+        p.description("小米、REDMI 和 POCO 可尝试，不限制系统版本。可用功能取决于屏幕和系统接口。请先在系统中选择自定义最高档，启动并授权 Shizuku。首次应用前自动备份，换档不会覆盖。");
+        p.description("应用动态上限后 15 秒内，可在主页连续滑动检查。仅在滑动时短暂采样，静止降频不会触发提醒。升级系统、卸载或清除数据前请恢复原设置。");
         p.description("监测读取面板刷新率，实际绘制帧率可能更低。静止降频需要几秒，触摸或动画会延迟降频。离开页面即停止监测。");
         p.description("跃频不联网，不写入温控或省电设置。");
         p.actions("重新读取",()->{last="";app.connect();},"知道了",()->true);
         p.show();
     }
     void monitor(){
+        swipeCheck=null;
         if(until>0){sequence++;end();return;}
         until=SystemClock.elapsedRealtime()+15000;lowest=1000;highest=0;
         last="监测中  ·  滑动几秒再停下";render();tick(++sequence);

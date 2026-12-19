@@ -10,12 +10,18 @@ final class RatePolicy {
     static final String[] NS = {"system","secure","system","secure","system","system","system","global","system","system","system"};
     static final int VIDEO_KEY=8, PLUGIN_KEY=9, FALLBACK_KEY=10;
     static final int DIRECT=0, VIDEO=1, EXTERNAL=2, NATIVE=3;
+    static final int NO_MIRIM=-1;
+    static boolean canUseFlags(int flags,int mode){return flags!=NO_MIRIM||mode==DIRECT;}
+    private boolean flagsMatch(int mode)throws Exception{
+        int flags=shell.mirim();
+        return flags==NO_MIRIM?mode==DIRECT:flags==NativeDynamic.flagsFor(mode);
+    }
     static final String[] MODES={"旧版直写","视频状态","模拟外屏","原生动态"};
     static int effective(int hz,int mode){return hz>120?mode:DIRECT;}
     static boolean matches(String[] state,int cap,int mode,boolean transitions){
         return state!=null&&state.length==KEYS.length&&
             (mode==NATIVE?("null".equals(state[1])&&Integer.toString(cap).equals(state[FALLBACK_KEY])):value(state[1])==cap)&&
-            value(state[2])==cap&&(transitions?pluginAt(state[PLUGIN_KEY],cap):value(state[3])==cap)&&"0".equals(state[5])&&
+            value(state[2])==cap&&(transitions?pluginAt(state[PLUGIN_KEY],cap):value(state[3])==cap)&&idle(state[5])&&
             (mode==EXTERNAL?"1".equals(state[0]):idle(state[0]))&&
             (mode==VIDEO?"1".equals(state[VIDEO_KEY]):idle(state[VIDEO_KEY]));
     }
@@ -84,7 +90,9 @@ final class RatePolicy {
         if(!managed && !idle(state[0])) return "检测到外屏标记，请先断开投屏或还原之前的 ADB 设置";
         if(!idle(state[VIDEO_KEY])&&!(ownsVideo&&"1".equals(state[VIDEO_KEY])))
             return "视频插帧状态已被占用，请先退出视频播放";
-        if(!"0".equals(state[5])) return "请先在系统刷新率设置里选择「自定义 · 最高 185 Hz」";
+        if(!idle(state[5])) return "请先在系统刷新率设置中选择「自定义」和最高档位";
+        if("null".equals(state[5])&&"null".equals(state[1])&&"null".equals(state[3])&&"null".equals(state[FALLBACK_KEY]))
+            return "未读到小米刷新率设置，请先在系统中选择自定义刷新率";
         if(value(state[6])>0||value(state[7])>0) return "温控或省电限制生效中，请稍后重试";
         if(value(state[4])>60) return "系统最低刷新率超过 60 Hz，请先取消锁帧";
         return null;
@@ -130,6 +138,7 @@ final class RatePolicy {
             int vote=value(after[3]);
             if(vote!=value(original[3]) && vote!=60 && vote!=value(original[1])) done=false;
             int flags=shell.mirim();
+            if(flags==NO_MIRIM)return done&&(!video||original[VIDEO_KEY].equals(after[VIDEO_KEY]));
             if(video&&(!original[VIDEO_KEY].equals(after[VIDEO_KEY])||
                     ((flags&VIDEO)!=0)!="1".equals(original[VIDEO_KEY])))return false;
             return done && ((flags&EXTERNAL)!=0)=="1".equals(original[0]);
@@ -189,7 +198,7 @@ final class RatePolicy {
                 return "STOP:视频状态已变化，请重试";
             if(!managed && !Arrays.equals(Arrays.copyOf(before,3),Arrays.copyOf(original,3)))
                 return "STOP:设置已变化，请刷新后重试";
-            if(!shell.supported(target)) return "STOP:当前内屏未开放此档位，或系统版本不兼容";
+            if(!shell.supported(target)) return "STOP:未能确认内屏支持 "+target+" Hz，请重新读取";
             if(touchFallback){
                 if(!NativeDynamic.validBase(before[FALLBACK_KEY])||(!ownsFallback&&!fallbackBase.equals(before[FALLBACK_KEY])))
                     return "STOP:旧版用户值已变化，请重新读取";
@@ -210,7 +219,7 @@ final class RatePolicy {
             if(!ext.equals(before[0])) shell.write(0,ext);
             if(mode==VIDEO&&!video.equals(before[VIDEO_KEY]))shell.write(VIDEO_KEY,video);
             shell.settle();
-            if(shell.mirim()!=NativeDynamic.flagsFor(mode))throw new Exception("MiRIM 状态不符");
+            if(!flagsMatch(mode))throw new Exception("MiRIM 状态不符");
             if(nativeMode){
                 if(!resumeNative||!Integer.toString(target).equals(before[FALLBACK_KEY]))
                     NativeDynamic.enter(shell,Integer.toString(target));
@@ -238,7 +247,7 @@ final class RatePolicy {
             String[] now=shell.read();
             if(touchSwitch&&!(fixed?Switching.FIXED:switchBase).equals(shell.switching()))
                 throw new Exception("系统切档方式已变化");
-            if(!matches(now,target,mode,transitions)||shell.mirim()!=NativeDynamic.flagsFor(mode)||
+            if(!matches(now,target,mode,transitions)||!flagsMatch(mode)||
                 (nativeMode&&!shell.nativePolicy(0))||(!nativeMode&&ownsFallback&&!fallbackBase.equals(now[FALLBACK_KEY]))||
                 (touchPlugin&&!desired.equals(now[PLUGIN_KEY]))||value(now[6])>0||value(now[7])>0)
                 throw new Exception("系统未保留所选档位");

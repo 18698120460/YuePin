@@ -212,7 +212,7 @@ final class AppPicker {
             paint(home,rate[0]==0);
             for(int i=0;i<cells.length;i++){
                 paint(cells[i],rate[0]==RatePolicy.RATES[i]);
-                host.enabled(cells[i],!exact||RatePolicy.RATES[i]<=cap);
+                host.enabled(cells[i],host.offered(RatePolicy.RATES[i])&&(!exact||RatePolicy.RATES[i]<=cap));
             }
             boolean fixed=host.fixed.isChecked();
             String msg;
@@ -250,6 +250,9 @@ final class AppPicker {
         }
         host.row(panel.body,note,-2,11);update.run();
         panel.actions("取消",null,"确定",()->{
+            if(mode[0]!=AppRules.SYSTEM&&rate[0]!=0&&!host.offered(rate[0])){
+                host.app.message("请选择内屏支持的档位");return false;
+            }
             if(mode[0]==AppRules.EXACT&&rate[0]>cap){
                 host.app.message("请选择不高于主页上限的档位");return false;
             }
