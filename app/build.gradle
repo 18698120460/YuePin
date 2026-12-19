@@ -1,0 +1,44 @@
+plugins { id 'com.android.application' }
+
+def storeProps = new Properties()
+def keys = new File(System.getProperty('user.home'), '.android/yuepin-release.properties')
+if (keys.exists()) keys.withInputStream { storeProps.load(it) }
+
+android {
+    namespace 'app.songyuan.hertz'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'app.songyuan.hertz'
+        minSdk 30
+        targetSdk 36
+        versionCode 11
+        versionName '1.9.0'
+    }
+    buildFeatures { aidl true; buildConfig true }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    signingConfigs {
+        if (keys.exists()) {
+            personal {
+                storeFile new File(keys.parentFile, 'yuepin-release.p12')
+                storePassword storeProps.getProperty('password')
+                keyAlias 'yuepin'
+                keyPassword storeProps.getProperty('password')
+            }
+        }
+    }
+    buildTypes {
+        release {
+            if (keys.exists()) signingConfig signingConfigs.personal
+            minifyEnabled false
+        }
+    }
+}
+dependencies {
+    implementation 'dev.rikka.shizuku:api:13.1.5'
+    implementation 'dev.rikka.shizuku:provider:13.1.5'
+    implementation 'androidx.annotation:annotation:1.9.1'
+    testImplementation 'junit:junit:4.13.2'
+}
